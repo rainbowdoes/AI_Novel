@@ -1,0 +1,28 @@
+{
+  "format": "qiye-public/1",
+  "id": "B001",
+  "title": "延迟结算",
+  "chapters": [
+    {
+      "chapter": 1,
+      "title": "最后一杆",
+      "status": "official",
+      "path": "chapters/0001.txt",
+      "sha256": "1f68c5f3e78483830df4739ac47d53e8752ce721dd3a650b488504b11ac5fdea"
+    },
+    {
+      "chapter": 2,
+      "title": "不算那声",
+      "status": "pending",
+      "path": "chapters/0002.txt",
+      "sha256": "4633c42acad1be28edceea5fc87c79f13db79e8ac6dcee909109581ea7fb2d81"
+    },
+    {
+      "chapter": 3,
+      "title": "让你先算",
+      "status": "pending",
+      "path": "chapters/0003.txt",
+      "sha256": "de911103b2fbc6c916b2b1eb1f5d3ad01791c320d7857f7f0fd9fe950e4294fc"
+    }
+  ]
+}
