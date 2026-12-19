@@ -1,4 +1,5 @@
 import {buildContext} from "./context";
+import {looseJson,repairNotes,repairReport,stripWrapper} from "./parse";
 import sample from "./sample.json";
 
 export const categories=["事件","人物","关系","认知","状态","伏笔","设定","计划"] as const;
@@ -9,6 +10,8 @@ export type Line={ids:string[],pending:boolean};
 export type Variant=Line & {name:string,base:string[],start:number};
 export type Book=Line & {
  workshop?:import("./workshop").WorkshopData,styleRefs?:string[],threadGoals?:import("./threads").Goal[],
+ /** Chapter id → short recap used for long-range context. Derived aid, never treated as evidence. */
+ summaries?:Record<string,string>,
  id:string, rev:number,loreRev?:number,locked?:boolean,title:string, genre:string,idea:string,style:string,rules:string,voice:string,length:string,
  chapters:Record<string,Chapter>,trials:Variant[],archives:Line[],marks:string[],pos:string,read:number,
  orders:{note:string,anchor:string,scope:string}[],extra:Note[],done:boolean
@@ -76,6 +79,10 @@ export function validate(b:Book){
   }
  }
  for(const t of b.trials)check(typeof t.name==="string"&&Array.isArray(t.base)&&t.start>=0&&t.start<t.ids.length,"试稿格式不完整");
+ if(b.summaries!==undefined){
+  check(b.summaries&&typeof b.summaries==="object"&&!Array.isArray(b.summaries),"章摘要格式不完整");
+  for(const [k,v] of Object.entries(b.summaries))check(Object.hasOwn(b.chapters,k)&&typeof v==="string"&&v.length<=1200,"章摘要无效或过长");
+ }
 }
 export function line(b:Book):Line{return {ids:[...b.ids],pending:b.pending}}
 export function setLine(b:Book,next:Line,index:number){
@@ -101,11 +108,28 @@ export function adopt(b:Book,n:number){
 export function brief(b:Book,at:number,instruction:string,mode:string){
  return buildContext(b,at,instruction,mode).prompt;
 }
-export function parseAnswer(raw:string):Chapter{
- const str=raw.trim().replace(/^```(?:json)?\s*/i,"").replace(/```$/,"").trim();
- if(str.startsWith("{")){
-  const v=JSON.parse(str);check(typeof v.title==="string"&&typeof v.body==="string"&&Array.isArray(v.notes??[]),"请核对返回的章名、正文与记忆");return {title:v.title,body:v.body,notes:v.notes||[]}
+export type Answer=Chapter & {summary?:string};
+const cleanTitle=(t:string)=>t.trim().replace(/^#+\s*/,"").replace(/^章名[：:]\s*/,"").replace(/^第[零一二三四五六七八九十百千\d]+章[\s：:·]*/,"").replace(/^[《「【]\s*(.*?)\s*[》」】]$/,"$1").trim();
+export function parseAnswer(raw:string):Answer{
+ const str=stripWrapper(raw);
+ if(/^\s*\{/.test(str)||/"body"\s*:/.test(str)){
+  const v=looseJson(str);
+  check(v&&typeof v.title==="string"&&typeof v.body==="string"&&Array.isArray(v.notes??[]),"请核对返回的章名、正文与记忆");
+  return {title:cleanTitle(v.title as string),body:(v.body as string).trim(),notes:(v.notes as Note[])||[],...(typeof v.summary==="string"&&v.summary.trim()?{summary:v.summary.trim().slice(0,1200)}:{})};
  }
  const [title,...body]=str.split("\n");
- return {title:title.replace(/^#+\s*/,"").replace(/^第[零一二三四五六七八九十百\d]+章\s*/,""),body:body.join("\n").trim(),notes:[]}
+ return {title:cleanTitle(title),body:body.join("\n").trim(),notes:[]}
+}
+/** Two-step flow: prose output (first line is the title unless this is an appended batch). */
+export function proseChapter(raw:string,partial=false):Chapter{
+ const str=stripWrapper(raw).replace(/^\s+/,"");
+ if(partial)return {title:"",body:str.trim(),notes:[]};
+ const [title,...body]=str.split("\n");
+ return {title:cleanTitle(title).slice(0,80),body:body.join("\n").trim(),notes:[]};
+}
+/** Parse and repair: quotes are re-anchored or dropped so the chapter can still be imported. */
+export function readAnswer(raw:string){
+ const answer=parseAnswer(raw);
+ const repair=repairNotes(answer.body,answer.notes);
+ return {chapter:{...answer,notes:repair.notes} as Answer,report:repairReport(repair),repair};
 }
