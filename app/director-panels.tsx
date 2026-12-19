@@ -1,9 +1,9 @@
 "use client";
-import {useEffect,useState,useMemo} from "react";
+import {useEffect,useState,useMemo,type RefObject} from "react";
 import {BookmarkCheck,BookMarked,Files,Focus,ScanText,Sparkles,Check,ChevronRight,ClipboardList,Eye} from "lucide-react";
 import {nth,type Book,type Chapter} from "../lib/story";
 import {threads,type Thread,type Goal} from "../lib/threads";
-import {draftAudit} from "../lib/director";
+import {draftAudit,parseAudit,type AuditReport} from "../lib/director";
 import type {Lore} from "../db/lore";
 import type {WritingContext} from "../lib/context";
 import "./director.css";
@@ -31,25 +31,55 @@ export function useMaterials(b:Book,show:boolean,tick:number){
 
 export function Sources({task}:{task:WritingContext}){
  return <details className="dr-sources">
-  <summary><span><Files/>本次取材</span><small>{task.prompt.length.toLocaleString("zh-CN")} 字符 · 展开核对</small></summary>
+  <summary><span><Files/>本次取材</span><small>{task.prompt.length.toLocaleString("zh-CN")} 字符{task.tokens?" · 约 "+task.tokens.toLocaleString("zh-CN")+" tokens":""} · 展开核对</small></summary>
   {task.sources.map((x,i)=><div className="dr-source" key={i}>{x}</div>)}
   {task.warnings.map(x=><p key={x} className="dr-warning">{x}</p>)}
   <details><summary>查看完整写作任务</summary><textarea readOnly rows={10} value={task.prompt}/></details>
  </details>
 }
-export function AuditPanel({book,at,draft,task,busy,onCopy,onAI}:{book:Book;at:number;draft:Chapter;task:WritingContext;busy:boolean;onCopy:(s:string)=>void;onAI?:(p:string)=>Promise<string>}){
- const [kind,choose]=useState("逻辑审稿"),[report,view]=useState<{kind:string;prompt:string;result:string}|null>(null);
+type Saved={kind:string;prompt:string;result:string;report:AuditReport|null};
+/** Select a quoted sentence in the editor so the author can see it and hand it to 选段修稿. */
+function locate(editor:RefObject<HTMLTextAreaElement|null>|undefined,quote:string){
+ const el=editor?.current;if(!el||!quote)return false;
+ const i=el.value.indexOf(quote);if(i<0)return false;
+ el.focus();el.setSelectionRange(i,i+quote.length);
+ const line=el.value.slice(0,i).split("\n").length;
+ el.scrollTop=Math.max(0,(line-3)*(parseFloat(getComputedStyle(el).lineHeight)||28));
+ return true;
+}
+export function AuditPanel({book,at,draft,task,busy,onCopy,onAI,editor,onRevise,store}:{book:Book;at:number;draft:Chapter;task:WritingContext;busy:boolean;onCopy:(s:string)=>void;
+ onAI?:(p:string)=>Promise<string>;editor?:RefObject<HTMLTextAreaElement|null>;onRevise?:(instruction:string)=>void;store?:string}){
+ const [kind,choose]=useState("逻辑审稿"),[report,keep]=useState<Saved|null>(()=>{
+  try{return store?JSON.parse(sessionStorage.getItem(store)||"null"):null}catch{return null}
+ });
+ const [running,wait]=useState(false);
+ function view(v:Saved){keep(v);if(store)try{sessionStorage.setItem(store,JSON.stringify(v))}catch{/* report stays in memory */}}
  const text=()=>draftAudit(book,at,draft,kind,task.prompt);
  async function call(){
   if(!onAI||busy)return;
-  const prompt=text();
-  try{view({kind,prompt,result:await onAI(prompt)})}catch(e){view({kind,prompt,result:e instanceof Error?e.message:"未取得审稿意见"})}
+  const prompt=text();wait(true);
+  try{const result=await onAI(prompt);view({kind,prompt,result,report:parseAudit(result,draft.body)})}
+  catch(e){view({kind,prompt,result:e instanceof Error?e.message:"未取得审稿意见",report:null})}
+  finally{wait(false)}
  }
- return <details className="dr-audit"><summary>独立审稿</summary>
+ const issues=report?.report?.issues.map(x=>({...x,found:!!x.quote&&draft.body.includes(x.quote)}))??[];
+ return <details className="dr-audit"><summary>独立审稿{issues.length?" · "+issues.length+" 条意见":""}</summary>
   <div className="choice">{["逻辑审稿","文学审稿","读者盲审"].map(x=><button className={x===kind?"pick":""} key={x} disabled={busy} onClick={()=>choose(x)}>{x}</button>)}</div>
   <p className="hint">{kind==="读者盲审"?"仅发送章名和本章正文。复制后请交给没有读过设定的新对话。":kind==="逻辑审稿"?"结合本次取材，核对信息差、人物动机、时序、资源与伏笔。":"结合认可样文，检查节奏、对话和重复表达。"}</p>
-  <div className="row wrap"><button className="plain" disabled={!draft.body.trim()||busy} onClick={()=>onCopy(text())}><ClipboardList/>复制审稿任务</button>{onAI&&<button className="primary" disabled={busy||!draft.body.trim()} onClick={()=>void call()}><Sparkles/>单独请求 AI 审稿</button>}</div>
-  {report&&<div className="dr-report"><b>{report.kind}</b>{(report.kind!==kind||report.prompt!==text())&&<small> · 上次请求，当前材料或审稿方式有变化</small>}<p>{report.result}</p></div>}
+  <div className="row wrap"><button className="plain" disabled={!draft.body.trim()||busy} onClick={()=>onCopy(text())}><ClipboardList/>复制审稿任务</button>{onAI&&<button className="primary" disabled={busy||!draft.body.trim()} onClick={()=>void call()}><Sparkles/>{running?"审稿中…":"单独请求 AI 审稿"}</button>}</div>
+  {report&&<div className="dr-report"><b>{report.kind}</b>{(report.kind!==kind||report.prompt!==text())&&<small> · 上次请求，当前材料或审稿方式有变化</small>}
+   {report.report?<>
+    {report.report.summary&&<p>{report.report.summary}</p>}
+    {!issues.length&&<p className="hint">审稿未提出具体问题。</p>}
+    {issues.map((x,i)=><div key={i} className={"dr-issue"+(x.severity.includes("确定")?" severe":x.severity.includes("偏好")?" taste":"")}>
+     <div className="row spread wrap"><span className="tag">{x.severity}</span>
+      <span className="row">{x.found&&<button className="link" onClick={()=>locate(editor,x.quote)}>定位原文</button>}
+      {onRevise&&x.found&&x.fix&&<button className="link" disabled={busy} onClick={()=>{locate(editor,x.quote);onRevise(x.fix)}}>按此修订</button>}</span></div>
+     {x.quote&&<blockquote>「{x.quote}」{!x.found&&<small>（正文中未找到，可能已修改）</small>}</blockquote>}
+     <p>{x.reason}</p>{x.fix&&<p className="hint">建议：{x.fix}</p>}
+    </div>)}
+   </>:<p>{report.result}</p>}
+  </div>}
  </details>
 }
 
@@ -68,7 +98,7 @@ function Hook({t,n,busy,save}:{t:Thread;n:number;busy:boolean;save:(goal?:Goal)=
    <div className="row wrap"><button className="plain" disabled={busy||!valid} onClick={()=>void save({origin:t.origin,key:note.key,from:+a,to:+z,priority})}><Check/>保存提醒</button>{goal&&<button className="link" disabled={busy} onClick={()=>void save()}>取消提醒</button>}</div></>}
  </details>
 }
-export type Annotations=Partial<Pick<Book,"styleRefs"|"workshop"|"threadGoals">>;
+export type Annotations=Partial<Pick<Book,"styleRefs"|"workshop"|"threadGoals"|"summaries">>;
 export function Arcs({b,onSave,busy}:{b:Book;onSave:(p:Annotations)=>Promise<boolean>;busy:boolean}){
  const [q,filter]=useState(""),[who,pick]=useState("");
  const ids=b.ids.slice(0,b.ids.length-Number(b.pending));

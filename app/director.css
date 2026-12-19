@@ -43,3 +43,14 @@
  .dr-status{padding:12px}
 }
 @media(max-width:405px){.dr-tabs button svg{display:none}.dr-tabs{gap:19px}.dr-audit .choice button{padding:6px 5px}}
+
+.dr-issue{border-left:3px solid var(--line,#ccc);padding:.4em .7em;margin:.6em 0}
+.dr-issue.severe{border-left-color:#c0533a}
+.dr-issue.taste{opacity:.85}
+.dr-issue blockquote{margin:.3em 0;font-size:.92em}
+.dr-issue p{margin:.25em 0}
+.candidates{border:1px dashed var(--line,#ccc);border-radius:8px;padding:.6em .8em;margin:.6em 0}
+.candidates details{margin:.4em 0}
+.candidates .previewBody{max-height:22em;overflow:auto;white-space:pre-wrap}
+.dr-status.lint{align-items:flex-start;gap:.5em}
+.dr-status.lint p{margin:.1em 0}

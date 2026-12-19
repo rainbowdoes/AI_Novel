@@ -1,6 +1,6 @@
 "use client";
 
-import {useMemo, useState, type RefObject} from "react";
+import {useEffect, useMemo, useRef, useState, type RefObject} from "react";
 import {Check, Copy, Highlighter, Sparkles, Undo2} from "lucide-react";
 import type {Book,Chapter} from "../lib/story";
 import {
@@ -11,7 +11,9 @@ import "./revise.css";
 
 type Props={
  book:Book;draft:Chapter;at?:number;editor:RefObject<HTMLTextAreaElement|null>;
- onChange:(d:Chapter)=>void;onCopy:(s:string)=>void;onAI?:(prompt:string)=>Promise<string>;busy:boolean
+ onChange:(d:Chapter)=>void;onCopy:(s:string)=>void;onAI?:(prompt:string)=>Promise<string>;busy:boolean;
+ /** An instruction handed over from the audit panel; `n` changes on every hand-over. */
+ seed?:{text:string;n:number}
 };
 
 const instructions=["删减解释，保留动作细节","让台词更符合人物身份","强化动作的因果衔接"];
@@ -48,7 +50,8 @@ function QuoteRepair({draft,index,onChange,busy}:Pick<Props,"draft"|"onChange"|"
  </div>;
 }
 
-export function Revise({book,draft,editor,onChange,onCopy,onAI,busy,at=book.ids.length}:Props){
+export function Revise({book,draft,editor,onChange,onCopy,onAI,busy,seed,at=book.ids.length}:Props){
+ const box=useRef<HTMLDetailsElement>(null);
  const [open,show]=useState(false),[stats,showStats]=useState(false);
  const [target,setTarget]=useState<Target|null>(null),[changes,setChanges]=useState<Change[]>([]);
  const [inst,direct]=useState(""),[keep,pin]=useState(""),[answer,paste]=useState("");
@@ -96,8 +99,15 @@ export function Revise({book,draft,editor,onChange,onCopy,onAI,busy,at=book.ids.
    setChanges(next);warn("");
   }catch(e){warn(errorText(e))}
  }
+  useEffect(()=>{
+  if(!seed)return;
+  direct(seed.text);
+  // Opening the panel takes the editor selection that the audit panel just made.
+  if(box.current&&!box.current.open)box.current.open=true;else pick(true);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+ },[seed?.n]);
  if(!body.trim()&&!target)return null;
- return <details className="rv" onToggle={e=>{
+ return <details ref={box} className="rv" onToggle={e=>{
   if(e.target!==e.currentTarget)return;
   const isOpen=e.currentTarget.open;
   show(isOpen);

@@ -3,13 +3,17 @@ import {ReviewReader,ReviewList,useReview} from "./review";
 import {Workshop} from "./workshop";
 import {Revise} from "./revise";
 import {useMaterials,Sources,AuditPanel,Arcs,type Annotations} from "./director-panels";
-import {writingTask,collectDraft} from "../lib/director";
+import {writingTask,collectDraft,extractionTask,parseExtraction} from "../lib/director";
+import {tierScale} from "../lib/ai";
+import {lintDraft,bannedWords,type LintResult} from "../lib/lint";
+import {useAI,type Ask} from "./use-ai";
+import {AISettings} from "./ai-settings";
 import {isPartialPlan} from "../lib/workshop";
 import {exportFull,isFullBackup,restoreFull} from "../lib/backup";
 import {LorePanel} from "./lore-panel";
 import { useMemo,useState, useRef, useEffect, type ReactNode, type FormEvent } from "react";
 import { LibraryBig, ChevronDown, BookOpen, Clapperboard, Brain, CloudCheck, Settings2, Settings, PanelLeftClose, PanelLeftOpen, Search, Plus, Bookmark, Sun, Moon, Maximize, Minimize, History, ArrowLeft, ArrowRight, ChevronLeft, ChevronRight, Check, X, PenLine, BookMarked, GitBranch, Download, Upload, RefreshCw, LoaderCircle, Copy, FileText, Sparkles, PencilLine, Trash2, ArrowUp, BookPlus, ScrollText, SlidersHorizontal, TriangleAlert, List, NotebookPen, Feather, Eye, EyeOff, FilePlus2, ClipboardPaste, WandSparkles, CircleHelp, CloudOff, Send, RotateCcw, LockKeyhole, Ellipsis, ListFilter } from "lucide-react";
-import { type Book,type Card,type Note,type Chapter,demo,bookBase,nth,notesFor,validate,validateNotes,categories,stages,size,uid,add,adopt,setLine,line,parseAnswer,check } from "../lib/story";
+import { type Book,type Card,type Note,type Chapter,demo,bookBase,nth,notesFor,validate,validateNotes,categories,stages,size,uid,add,adopt,setLine,line,readAnswer,proseChapter,check } from "../lib/story";
 import {download,readBackup} from "../lib/transfer";
 
 const freshNote=():Note=>({kind:"人物",key:"",value:"",quote:"",stage:"埋设",who:""});
@@ -18,6 +22,7 @@ const initial=demo();
 type Mode="阅读"|"导演"|"记忆库"|"待审";
 const modes=[["阅读",BookOpen],["导演",Clapperboard],["记忆库",Brain]] as const;
 const initPrefs={font:"宋体",size:19,width:720,spacing:2.05,color:"白昼"};
+type Candidate={title:string,body:string,text:string,error?:string,done?:boolean};
 const fetchDB=async(id="",b?:Book)=>{
  const r=await fetch("/api/books"+(id?"?id="+encodeURIComponent(id):""),b?{method:"POST",headers:{"Content-Type":"application/json","X-Qiye":"save"},body:JSON.stringify(b)}:{cache:"no-store"});
  if(!r.headers.get("content-type")?.includes("json"))throw new Error("请检查登录和网络状态");
@@ -42,8 +47,10 @@ export default function Home(){
  const [prefs,setPrefs]=useState(initPrefs),[form,setForm]=useState<Book>(initial);
  const [task,setTask]=useState("续写"),[draft,setDraft]=useState<Chapter>(empty),[inst,setInst]=useState(""),[scope,setScope]=useState("仅本次"),[paste,setPaste]=useState(""),[trial,setTrial]=useState(0),[archive,setArchive]=useState(0);
  const [category,selectCat]=useState("全部"),[filter,setFilter]=useState(""),[future,showFuture]=useState(false),[note,setNote]=useState<Note>(freshNote),[source,setSource]=useState(""),[edit,setEdit]=useState(-1);
- const [ai,setAi]=useState({url:"https://api.deepseek.com/v1/chat/completions",model:"",key:""}),[busy,setBusy]=useState(false),[copyText,setCopyText]=useState(""),[confirmOp,setConfirmOp]=useState("");
- const reader=useRef<HTMLDivElement>(null),file=useRef<HTMLInputElement>(null),lock=useRef(false),timer=useRef<ReturnType<typeof setTimeout>|null>(null),stop=useRef<AbortController|null>(null),current=useRef(b);
+ const ai=useAI(),busy=ai.busy,twoStep=(ai.cfg.flow??"two-step")==="two-step";
+ const [copyText,setCopyText]=useState(""),[confirmOp,setConfirmOp]=useState("");
+ const [summary,setSummary]=useState(""),[live,setLive]=useState(""),[candidates,setCandidates]=useState<Candidate[]>([]),[lint,setLint]=useState<LintResult|null>(null),[extractFailed,setExtractFailed]=useState(false),[seed,setSeed]=useState<{text:string,n:number}>();
+ const reader=useRef<HTMLDivElement>(null),file=useRef<HTMLInputElement>(null),lock=useRef(false),timer=useRef<ReturnType<typeof setTimeout>|null>(null),current=useRef(b);
  const [refreshReview,bumpReview]=useState(0);
  const review=useReview(b.id,mode==="待审",refreshReview);
  function turnReview(n:number){review.select(n);showDrawer(false);top()}
@@ -61,7 +68,7 @@ export default function Home(){
  const materials=useMaterials(b,mode==="导演",refreshReview);
  const prepared=!!materials&&!materials.error;
  const partial=isPartialPlan(b.workshop,at+1);
- const contextData=useMemo(()=>mode==="导演"&&activeDesk==="章节执笔"&&!b.locked?writingTask(b,at,inst,task,materials?.entries??[],draft):{prompt:"",sources:[],warnings:[]},[mode,activeDesk,b,at,inst,task,materials,draft]);
+ const contextData=useMemo(()=>mode==="导演"&&activeDesk==="章节执笔"&&!b.locked?writingTask(b,at,inst,task,materials?.entries??[],draft,[],{scale:tierScale[ai.cfg.tier??"32k"],output:twoStep?"prose":"json"}):{prompt:"",system:"",user:"",sources:[],warnings:[],tokens:0},[mode,activeDesk,b,at,inst,task,materials,draft,ai.cfg.tier,twoStep]);
  const pendingCount=materials?.pending.length??0;
  const recent=b.trials[trial],old=b.archives[archive];
  function toast(s:string){if(timer.current)clearTimeout(timer.current);setMsg(s);timer.current=setTimeout(()=>setMsg(""),3300)}
@@ -87,20 +94,21 @@ export default function Home(){
   try{const saved=localStorage.getItem("qiye-style");if(saved)setPrefs({...initPrefs,...JSON.parse(saved)})}catch{}
   void sync(new URLSearchParams(location.search).get("book")||undefined);
   const esc=(e:KeyboardEvent)=>{if(e.key==="Escape"){setPanel("");setPop("");showDrawer(false);setFocus(false)}};
-  const leave=(e:BeforeUnloadEvent)=>{if(lock.current||stop.current){e.preventDefault();e.returnValue=""}};
+  const leave=(e:BeforeUnloadEvent)=>{if(lock.current||ai.running.current){e.preventDefault();e.returnValue=""}};
   window.addEventListener("keydown",esc);window.addEventListener("beforeunload",leave);
   return()=>{window.removeEventListener("keydown",esc);window.removeEventListener("beforeunload",leave)}
  },[]);
  useEffect(()=>{
   try{
    const cached=JSON.parse(sessionStorage.getItem(key)||"null");
-   setDraft(cached?.draft||(task==="改写"&&ch?structuredClone(ch):empty()));setInst(cached?.inst||"");setScope(cached?.scope||"仅本次")
-  }catch{setDraft(empty());setInst("")}
+    setDraft(cached?.draft||(task==="改写"&&ch?structuredClone(ch):empty()));setInst(cached?.inst||"");setScope(cached?.scope||"仅本次");setSummary(cached?.summary||"")
+  }catch{setDraft(empty());setInst("");setSummary("")}
+  setLint(null);setCandidates([]);setExtractFailed(false);
  },[key]);
  function update(p:Partial<typeof prefs>){const val={...prefs,...p};setPrefs(val);localStorage.setItem("qiye-style",JSON.stringify(val))}
- function working(d:Chapter=draft,i=inst,s=scope){
-  setDraft(d);setInst(i);setScope(s);
-  try{sessionStorage.setItem(key,JSON.stringify({draft:d,inst:i,scope:s}))}catch{toast("浏览器暂存空间不足，请尽快提交正文")}
+ function working(d:Chapter=draft,i=inst,s=scope,sum=summary){
+  setDraft(d);setInst(i);setScope(s);setSummary(sum);
+  try{sessionStorage.setItem(key,JSON.stringify({draft:d,inst:i,scope:s,summary:sum}))}catch{toast("浏览器暂存空间不足，请尽快提交正文")}
  }
  async function store(next:Book,after?:()=>void){
   if(busy){toast("请先停止生成");return false}
@@ -137,14 +145,27 @@ export default function Home(){
   const v=structuredClone(current.current);
   try{fn(v);void store(v,after)}catch(e){error(e)}
  }
+ /** Page turns and bookmarks go to /api/reading: no archive rewrite and no revision bump. */
+ async function saveReading(v:Book){
+  if(!v.rev)return true;
+  try{
+   const r=await fetch("/api/reading",{method:"POST",headers:{"Content-Type":"application/json","X-Qiye":"reading"},body:JSON.stringify({id:v.id,pos:v.pos,read:v.read,marks:v.marks})});
+   if(!r.ok)throw Error(((await r.json().catch(()=>({}))) as {error?:string}).error||"阅读位置未能保存");
+   return true;
+  }catch(e){const note=e instanceof Error?e.message:"阅读位置未能保存";setErr(note);return false}
+ }
  function go(j:number){
   if(!b.ids[j]||busy)return;
   const done=()=>{changeMode("阅读");setTask("续写")};
   if(j===ix)return done();
-  if(b.locked){swap({...b,pos:b.ids[j]});return done()}
-  mutate(v=>{v.pos=v.ids[j];v.read=Math.max(j+1,v.read)},done)
+  const next={...b,pos:b.ids[j],read:Math.max(j+1,b.read)};
+  swap(next);done();void saveReading(next);
  }
- function mark(){if(ch)mutate(v=>{v.marks=isMarked?v.marks.filter(i=>i!==v.pos):[...v.marks,v.pos]},()=>toast(isMarked?"书签已移除":"已加入书签"))}
+ function mark(){
+  if(!ch||busy)return;
+  const next={...b,marks:isMarked?b.marks.filter(i=>i!==b.pos):[...b.marks,b.pos]};
+  swap(next);void saveReading(next).then(ok=>ok&&toast(isMarked?"书签已移除":"已加入书签"));
+ }
  function newBook(){setForm(bookBase(""));dialog("新建作品")}
  function profile(){if(b.loreRev)return changeMode("记忆库");setForm(structuredClone(b));dialog("作品设置")}
  function start(t="续写"){if(busy)return toast("正在生成中");changeMode("导演");showDesk(b.locked?"创作沙盘":"章节执笔");setTask(t)}
@@ -171,10 +192,11 @@ export default function Home(){
   if(b.done&&task==="续写")return toast("请在作品设置中恢复连载");
   const isTrial=task!=="续写";
   mutate(v=>{
-   add(v,{...draft,title:draft.title.trim(),body:draft.body.trim()},at,isTrial);
+   const id=add(v,{...draft,title:draft.title.trim(),body:draft.body.trim()},at,isTrial);
+   if(summary.trim())v.summaries={...v.summaries,[id]:summary.trim().slice(0,1200)};
    if(!isTrial)persistOrder(v);
   },()=>{
-   sessionStorage.removeItem(key);setDraft(task==="改写"&&ch?structuredClone(ch):empty());setInst("");setScope("仅本次");setPanel("");
+   sessionStorage.removeItem(key);sessionStorage.removeItem(key+"-audit");setDraft(task==="改写"&&ch?structuredClone(ch):empty());setInst("");setScope("仅本次");setSummary("");setLint(null);setPanel("");
    if(isTrial){setTrial(0);dialog("试稿预览")}else changeMode("阅读")
   })
  }
@@ -202,30 +224,107 @@ export default function Home(){
  async function copy(s:string){
   try{await navigator.clipboard.writeText(s);toast("已复制到剪贴板")}catch{setCopyText(s);dialog("复制文本")}
  }
- async function askAI(prompt:string):Promise<string>{
-  check(!busy&&!stop.current,"已有请求正在生成");
-  check(!b.locked&&ai.key&&ai.model.trim(),"请核对执笔锁与 AI 设置");
-  const url=ai.url.trim();
-  check(/^https:\/\/[^/]+\/.+/.test(url),"请填写完整的 HTTPS 接口地址");
-  setBusy(true);const c=new AbortController();stop.current=c;
-  try{
-   const r=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+ai.key},credentials:"omit",redirect:"error",body:JSON.stringify({model:ai.model.trim(),messages:[{role:"user",content:prompt}],stream:false}),signal:c.signal});
-   if(!r.ok)throw new Error("生成失败（"+r.status+"），请检查模型和密钥");
-   const raw=(await r.json() as {choices?:{message:{content:string}}[]}).choices?.[0]?.message?.content;
-   check(typeof raw==="string"&&raw.trim(),"模型未返回正文，请检查接口格式");
-   return raw;
-  }catch(e){throw Error(c.signal.aborted?"已停止生成":e instanceof TypeError?"连接失败。请检查接口是否允许浏览器跨域访问。":(e as Error).message)}
-  finally{setBusy(false);stop.current=null}
+ const onAI=(t:"revise"|"audit"|"plan",json=false)=>ai.ready&&!b.locked?ai.plain(t,json):undefined;
+ function runLint(d:Chapter){
+  if(!d.body.trim())return setLint(null);
+  const constraints=(materials?.entries??[]).filter(x=>x.kind==="创作约束").flatMap(x=>Object.values(x.fields).map(String));
+  const plan=b.workshop?.chapters?.find(r=>r.chapter===at+1);
+  setLint(lintDraft({body:d.body,length:b.length,previous:b.ids.slice(Math.max(0,at-3),at).map(id=>b.chapters[id].body),
+   banned:bannedWords(plan?.limits??"",b.rules,...constraints),partial}));
  }
- const directAI=ai.key&&ai.model.trim()?askAI:undefined;
- function importResult(raw:string){const d=collectDraft(draft,parseAnswer(raw),partial);working(d);toast(partial?"已追加本批草稿":"已放入草稿，核对后再提交")}
+ function importResult(raw:string){
+  const {chapter:{summary:sum,...c},report}=readAnswer(raw);
+  const d=collectDraft(draft,c,partial);working(d,inst,scope,partial?summary:(sum??""));runLint(d);setExtractFailed(false);
+  toast(report||(partial?"已追加本批草稿":"已放入草稿，核对后再提交"));
+ }
+ /** Second step: memory and a recap summary from finished prose; quotes are repaired or dropped. */
+ async function extractWith(ask:Ask,d:Chapter,segment?:string){
+  const t=extractionTask(b,at,d,materials?.entries??[],segment);
+  const r=await ask({task:"extract",system:t.system,user:t.user,json:true,temperature:.2});
+  if(r.stopped)throw Error("已停止记忆抽取，正文已保留，可点「重新抽取记忆」");
+  const x=parseExtraction(r.text,segment??d.body);
+  return {next:{...d,notes:segment?[...d.notes,...x.repair.notes]:x.repair.notes},summary:x.summary,report:x.report};
+ }
+ function ensureAI(){
+  if(!ai.ready){dialog("AI 设置");return false}
+  if(!prepared){toast("请先同步写作材料");return false}
+  if(b.locked){toast("执笔已锁定");return false}
+  return true;
+ }
  async function generate(){
-  if(!directAI)return dialog("AI 设置");
-  if(!prepared)return toast("请先同步写作材料");
+  if(!ensureAI())return;
+  const ctx=contextData,base=draft;
+  setCandidates([]);setLint(null);setExtractFailed(false);
+  let produced=false;
   try{
-   const raw=await directAI(context());
-   setPaste(raw);try{importResult(raw)}catch(e){error(e);dialog("粘贴结果")}
+   await ai.session(async ask=>{
+    const r=await ask({task:"write",system:ctx.system,user:ctx.user,json:!twoStep,temperature:.85},setLive);
+    if(!twoStep){
+     if(r.stopped)throw Error("已停止生成");
+     setPaste(r.text);try{importResult(r.text)}catch(e){error(e);dialog("粘贴结果")}
+     return;
+    }
+    if(!r.text.trim())throw Error("已停止生成");
+    const c=proseChapter(r.text,partial),d=collectDraft(base,c,partial);
+    working(d,inst,scope,partial?summary:"");runLint(d);produced=true;setLive("");
+    if(r.stopped){toast("已停止，保留已生成的部分");setExtractFailed(true);return}
+    const x=await extractWith(ask,d,partial?c.body:undefined);
+    working(x.next,inst,scope,partial?summary:x.summary);
+    toast(x.report||"正文与记忆已放入草稿，核对后再提交");
+   });
+  }catch(e){if(produced)setExtractFailed(true);error(e)}
+  finally{setLive("")}
+ }
+ async function reextract(d:Chapter=draft){
+  if(!ensureAI()||!d.body.trim())return;
+  try{
+   await ai.session(async ask=>{const x=await extractWith(ask,{...d,notes:[]});working(x.next,inst,scope,x.summary);toast(x.report||"已重新抽取本章记忆与摘要")});
+   setExtractFailed(false);
+  }catch(e){setExtractFailed(true);error(e)}
+ }
+ /** Several drafts in parallel with varied temperature; the author picks one. */
+ async function generateMany(){
+  if(!ensureAI())return;
+  if(partial)return toast("分批写作时请逐批生成");
+  const ctx=contextData,temps=[.7,.9,1.05];
+  const rows:Candidate[]=temps.map(()=>({title:"",body:"",text:""}));
+  const show=()=>setCandidates(rows.map(r=>({...r})));show();
+  try{
+   await ai.session(ask=>Promise.all(temps.map(async(t,i)=>{
+    try{
+     const r=await ask({task:"write",system:ctx.system,user:ctx.user,json:!twoStep,temperature:t},full=>{rows[i].text=full;show()});
+     const c=twoStep?proseChapter(r.text):readAnswer(r.text).chapter;
+     rows[i]={...rows[i],text:r.text,title:c.title,body:c.body,done:true};
+    }catch(e){rows[i]={...rows[i],error:e instanceof Error?e.message:"生成失败",done:true}}
+    show();
+   })));
   }catch(e){error(e)}
+ }
+ async function takeCandidate(row:Candidate){
+  setCandidates([]);
+  if(!twoStep){try{importResult(row.text)}catch(e){error(e)}return}
+  const d={title:row.title,body:row.body,notes:[]};working(d,inst,scope,"");runLint(d);
+  await reextract(d);
+ }
+ const finished=b.ids.slice(0,b.ids.length-Number(b.pending));
+ const missing=finished.filter(id=>!b.summaries?.[id]);
+ /** Backfill recap summaries for finalized chapters, 12 per run, three requests at a time. */
+ async function fillSummaries(){
+  if(!ensureAI()||!missing.length)return;
+  const ids=missing.slice(0,12),out:Record<string,string>={};
+  try{
+   await ai.session(async ask=>{
+    for(let k=0;k<ids.length;k+=3)await Promise.all(ids.slice(k,k+3).map(async id=>{
+     const i=b.ids.indexOf(id),t=extractionTask(b,i,b.chapters[id]);
+     const r=await ask({task:"extract",system:t.system,user:t.user,json:true,temperature:.2});
+     if(r.stopped)return;
+     try{const x=parseExtraction(r.text,b.chapters[id].body);if(x.summary)out[id]=x.summary}catch{/* skip this chapter */}
+    }));
+   });
+  }catch(e){error(e)}
+  const n=Object.keys(out).length;
+  if(!n)toast("未取得章摘要，请稍后重试");
+  else if(await annotate({summaries:{...b.summaries,...out}}))toast("已补全 "+n+" 章摘要"+(missing.length>n?"，还剩 "+(missing.length-n)+" 章":""));
  }
  async function importFile(f:File){
   try{
@@ -301,9 +400,9 @@ export default function Home(){
   })}</div>
   {b.locked&&<div className="dr-status"><span className="row"><LockKeyhole/>执笔已锁定，仍可规划与审稿</span><button className="link" onClick={()=>changeMode("记忆库")}>核对设定</button></div>}
   {materials?.error&&<p role="alert" className="dr-warning">{materials.error}　<button className="link" onClick={()=>void sync(b.id,true)}>重新同步</button></p>}
-  {activeDesk==="创作沙盘"&&<Workshop book={b} onSave={workshop=>annotate({workshop})} onWrite={planWrite} onCopy={s=>void copy(s)}/>}
+  {activeDesk==="创作沙盘"&&<Workshop book={b} canon={materials?.entries??[]}onAI={ai.ready?ai.plain("plan",true):undefined} onSave={workshop=>annotate({workshop})} onWrite={planWrite} onCopy={s=>void copy(s)}/>}
   {activeDesk==="人物与伏笔"&&<Arcs key={b.id} b={b} busy={saving||busy} onSave={annotate}/>}
-  {activeDesk==="章节执笔"&&b.locked&&<div className="card"><h3>等你确认再动笔</h3><p className="hint">可以在沙盘继续规划，或到待审区阅读和批注。需要开始写作时，请在连接栖页的 ChatGPT 对话中明确授权解锁本书。</p>
+  {activeDesk==="章节执笔"&&b.locked&&<div className="card"><h3>等你确认再动笔</h3><p className="hint">可以在沙盘继续规划，或到待审区阅读和批注。需要开始写作时，请在连接栖页的 AI 对话（如 ChatGPT 或 Antigravity）中明确授权解锁本书。</p>
    <button className="plain" onClick={()=>showDesk("创作沙盘")}>回到沙盘</button></div>}
   {activeDesk==="章节执笔"&&!b.locked&&<>
   <div className="dr-status"><span className="row"><GitBranch/>{partial?"分批写作 · 只追加所选节拍":pendingCount?"已有待审稿，请先处理队列再提交主线":"沿用当前主线与定稿记忆"}</span><button className="link" onClick={()=>dialog("版本记录")}>试稿与版本{b.trials.length?" · "+b.trials.length:""}</button></div>
@@ -314,17 +413,29 @@ export default function Home(){
    <div className="row wrap spread"><div className="row"><select aria-label="指令范围" disabled={busy||task!=="续写"} value={task==="续写"?scope:"仅本次"} onChange={e=>working(draft,inst,e.target.value)}>{["仅本次","本线","全书"].map(s=><option key={s}>{s}</option>)}</select>
    {task==="续写"&&<button className="link" disabled={!inst.trim()||busy} onClick={()=>mutate(v=>v.orders.push({scope:scope==="仅本次"?"下一章":scope,note:inst.trim(),anchor:scope==="全书"?"":v.ids.at(-1)||""}),()=>{working(draft,"");toast("指令已保存")})}>{scope==="仅本次"?"存给下一章":"保存指令"}</button>}</div>
    <div className="row wrap"><button className="plain" disabled={!prepared} onClick={()=>dialog("交给 ChatGPT")}><Copy/>复制任务</button>
-   {busy?<button className="plain" onClick={()=>stop.current?.abort()}>停止生成</button>:<button className="primary" disabled={!prepared} onClick={()=>draft.body.trim()&&ai.key&&!partial?dialog("重新生成"):void generate()}><Sparkles/>{partial?"续写本批":"AI 生成"}</button>}</div></div>
-   {prepared?<Sources task={contextData}/>:!materials&&<p className="hint">正在同步本章设定…</p>}
+{busy?<button className="plain" onClick={ai.stop}>停止生成</button>:<><button className="primary" disabled={!prepared} onClick={()=>draft.body.trim()&&ai.ready&&!partial?dialog("重新生成"):void generate()}><Sparkles/>{partial?"续写本批":"AI 生成"}</button>
+    {ai.ready&&!partial&&<button className="plain" disabled={!prepared} onClick={()=>void generateMany()}><WandSparkles/>生成 3 个候选</button>}</>}</div></div>
+    {prepared?<Sources task={contextData}/>:!materials&&<p className="hint">正在同步本章设定…</p>}
+    {ai.ready&&missing.length>0&&<p className="hint">{missing.length} 章定稿尚无章摘要，前情提要会改用记忆拼接。<button className="link" disabled={busy||saving} onClick={()=>void fillSummaries()}>补全章摘要</button></p>}
    {b.orders.length>0&&<details><summary>导演指令 · {b.orders.length}</summary>{b.orders.map((o,i)=><div className="item" key={i}><span>{o.scope}{o.scope==="下一章"&&o.anchor!==(b.ids.at(-1)||"")?"（已过期）":o.scope==="本线"&&o.anchor&&!b.ids.includes(o.anchor)?"（其他版本）":""}　{o.note}</span><Icon title="移除指令" action={()=>mutate(v=>v.orders.splice(i,1))}><X/></Icon></div>)}</details>}
   </div>
   <div className="card editor">
    <div className="row spread"><b>章节草稿</b><button className="link" disabled={busy} onClick={()=>{setPaste("");dialog("粘贴结果")}}><ClipboardPaste/>粘贴结果</button></div>
    <input disabled={busy} className="titleInput" placeholder="章名" value={draft.title} onChange={e=>working({...draft,title:e.target.value})}/>
-   <textarea ref={editor} disabled={busy} className="proseInput" value={draft.body} rows={12} onChange={e=>working({...draft,body:e.target.value})} placeholder={busy?"正在创作，请稍候…":"在这里直接写作，或粘贴生成的正文。段落之间用回车分隔。"}/>
-   <Revise key={key} book={b} draft={draft} at={at} editor={editor} onChange={d=>working(d)} onCopy={s=>void copy(s)} onAI={directAI} busy={busy}/>
-   {prepared&&!!draft.body.trim()&&<AuditPanel key={key+"review"} book={b} at={at} draft={draft} task={contextData} busy={busy} onCopy={s=>void copy(s)} onAI={directAI}/>}
-   <details><summary>本章记忆 · {draft.notes.length}</summary>{draft.notes.map((n,i)=><div className="item" key={i}><span>{n.kind}　{n.key}　{n.value}<small>{draft.body.includes(n.quote)?"":"引句已改变，请核对　"}「{n.quote}」</small></span><Icon title="移除这项记忆" action={()=>working({...draft,notes:draft.notes.filter((_,j)=>j!==i)})}><X/></Icon></div>)}<p className="hint">定稿后可在记忆库中补充或修订。</p></details>
+    {candidates.length>0&&<div className="candidates">
+     <div className="row spread"><b>候选稿 · {candidates.filter(c=>c.done).length}/{candidates.length}</b>{!busy&&<button className="link" onClick={()=>setCandidates([])}>收起</button>}</div>
+     {candidates.map((c,i)=><details key={i} open={i===0}><summary>候选 {i+1}{c.title?"　"+c.title:""}{c.error?"　· "+c.error:c.done?"　· "+size(c.body)+" 字":"　· 生成中…"}</summary>
+      <p className="previewBody">{c.body||c.text}</p>
+      {c.done&&!c.error&&<button className="primary" disabled={busy} onClick={()=>void takeCandidate(c)}><Check/>采用此稿</button>}
+     </details>)}
+    </div>}
+    <textarea ref={editor} disabled={busy} className="proseInput" value={busy&&live?(partial&&draft.body?draft.body+"\n\n"+live:live):draft.body} rows={12} onChange={e=>working({...draft,body:e.target.value})} placeholder={busy?"正在创作，请稍候…":"在这里直接写作，或粘贴生成的正文。段落之间用回车分隔。"}/>
+{lint&&(lint.blocking.length+lint.warnings.length>0)&&<div className="dr-status lint" role="status"><TriangleAlert/><div>{[...lint.blocking,...lint.warnings].map(x=><p key={x}>{x}</p>)}</div></div>}
+    {extractFailed&&!!draft.body.trim()&&<p className="dr-warning">本章记忆尚未抽取。<button className="link" disabled={busy} onClick={()=>void reextract()}>重新抽取记忆</button></p>}
+    {summary&&<details><summary>本章摘要（用于后续前情提要）</summary><textarea rows={3} disabled={busy} value={summary} onChange={e=>working(draft,inst,scope,e.target.value.slice(0,1200))}/></details>}
+    <Revise key={key} book={b} draft={draft} at={at} editor={editor} onChange={d=>working(d)} onCopy={s=>void copy(s)} onAI={onAI("revise")} busy={busy} seed={seed}/>
+    {prepared&&!!draft.body.trim()&&<AuditPanel key={key+"review"} book={b} at={at} draft={draft} task={contextData} busy={busy} onCopy={s=>void copy(s)} onAI={onAI("audit",true)} editor={editor} store={key+"-audit"} onRevise={text=>setSeed(v=>({text,n:(v?.n??0)+1}))}/>}
+<details><summary>本章记忆 · {draft.notes.length}</summary>{ai.ready&&!!draft.body.trim()&&<button className="link" disabled={busy} onClick={()=>void reextract()}>重新抽取记忆（替换下列条目）</button>}{draft.notes.map((n,i)=><div className="item" key={i}><span>{n.kind}　{n.key}　{n.value}<small>{draft.body.includes(n.quote)?"":"引句已改变，请核对　"}「{n.quote}」</small></span><Icon title="移除这项记忆" action={()=>working({...draft,notes:draft.notes.filter((_,j)=>j!==i)})}><X/></Icon></div>)}<p className="hint">定稿后可在记忆库中补充或修订。</p></details>
    {partial&&<p className="hint">完成分批写作后，请在沙盘里选择「整章」并保存，核对全文后再提交。</p>}
    <div className="row spread wrap"><small>{size(draft.body)} 字 · 当前标签页暂存</small>
    <button className="primary" disabled={busy||!draft.title.trim()||!draft.body.trim()||(task==="续写"&&(!prepared||partial||!!pendingCount))} onClick={submitDraft}>{task==="续写"?"提交并阅读":"保存试稿"}<ArrowRight/></button></div>
@@ -386,14 +497,8 @@ export default function Home(){
  <h4>让故事换个方向</h4><p>在导演模式写下要求，选择手写、复制任务给 ChatGPT 或配置模型直连。草稿只在当前标签页暂存，提交后存入书房。续写会确认上个待采用章，试写和改写只进试稿。</p>
  <h4>记忆与版本</h4><p>记忆库里可以添加全书设定，或为已定稿章节补上原文引句。人物知道的事和读者知道的事请分开记录。采用试稿会把原主线收入版本记录，可恢复。</p>
  <p>示例作品可以独立试写。书架里的每本书各有自己的记忆。书房不会自动读取其他对话或文件库。</p></div>}
- {panel==="AI 设置"&&<>
- <p className="hint">可直接使用「复制任务」配合 ChatGPT。若要站内一键生成，请填写支持浏览器跨域请求的聊天补全接口。</p>
- <Field label="HTTPS 接口完整地址" v={ai.url} change={url=>setAi({...ai,url,key:""})}/>
- <Field label="模型名称" v={ai.model} hint="按服务商提供的模型 ID 填写" change={model=>setAi({...ai,model})}/>
- <Field label="API 密钥 · 刷新页面后清除" v={ai.key} secret hint="仅保存在当前页面内存" change={key=>setAi({...ai,key})}/>
- <p className="hint">点击生成时，浏览器会把密钥、设定、相关记忆和近期正文发送到上述地址，可能产生模型费用。请确认服务商可信。</p>
- <div className="row spread"><button className="link" onClick={()=>{setAi({...ai,key:""});toast("密钥已清空")}}>清空密钥</button><button className="primary" onClick={()=>setPanel("")}>完成</button></div></>}
- {panel==="重新生成"&&<><p>将发送当前手改稿和本次取材，生成结果会替换编辑区的草稿。接收地址为 {ai.url}。</p><button className="primary" onClick={()=>{setPanel("");void generate()}}>生成新稿</button></>}
+ {panel==="AI 设置"&&<AISettings ai={ai} done={()=>setPanel("")} toast={toast}/>}
+ {panel==="重新生成"&&<><p>将发送当前手改稿和本次取材，生成结果会替换编辑区的草稿。接收地址为 {ai.cfg.proxy?"书房代理":ai.host&&!ai.cfg.key?ai.host.label||"插件配置的接口":ai.cfg.url}。</p><button className="primary" onClick={()=>{setPanel("");void generate()}}>生成新稿</button></>}
  {panel==="交给 ChatGPT"&&<>
  <p>把任务发到对话里，写好后用「粘贴结果」导入。任务包含选入的设定、近期正文、相关记忆、已批准的本章规划和当前草稿。</p>
  <button className="primary full" onClick={()=>void copy(context())}><Copy/>复制完整写作任务</button>

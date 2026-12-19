@@ -253,7 +253,9 @@ function ReviewBody({review:r,x,index:i,go,back,style}:Props & {x:ReviewChapter;
    <p>{x.words.toLocaleString("zh-CN")} 字　·　约 {Math.ceil(x.words/410)} 分钟　·　稿件 v{x.revision}</p>
    <div className={"reviewAudit "+(ready?"":"warn")}>
     <div>{ready?<CheckCircle2/>:<AlertCircle/>}<b>{report?.status==="stale"?"前章有变，请重新核对":ready?"可提交作者审阅":"暂需复核"}</b></div>
-    {report?.issues?.map((s,j)=><p className="revWarn" key={j}>{s}</p>)}
+{report?.issues?.map((s,j)=><p className="revWarn" key={j}>{s}</p>)}
+    {report?.warnings?.map((s,j)=><p className="hint" key={"w"+j}>提示：{s}</p>)}
+    {x.summary&&<p>章摘要　{x.summary}</p>}
     <p>系统核验　{report?.checked?"已检查引句、记录格式和版本":"旧稿，尚未执行新版核验"}</p>
     <p>提交方自评　{x.audit.passed?"通过":"需复核"} · {x.audit.summary}</p>
     <RevisionDiff x={x}/>
