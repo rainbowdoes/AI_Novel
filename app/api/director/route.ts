@@ -28,12 +28,22 @@ export async function POST(req:Request){
  const owner=await identity();if(!owner)return reply({error:"请登录后保存"},401);
  if(req.headers.get("x-qiye")!=="director")return reply({error:"请求来源无效"},403);
  try{
-  const data=await req.json() as {id:string,rev:number,workshop?:unknown,styleRefs?:string[],threadGoals?:import("../../../lib/threads").Goal[]};
+  const data=await req.json() as {id:string,rev:number,workshop?:unknown,styleRefs?:string[],threadGoals?:import("../../../lib/threads").Goal[],summaries?:Record<string,unknown>};
   const b=await loadBook(owner,data.id);
   check(b&&b.rev===data.rev,"作品已更新，请同步最新版本");
   if(data.workshop!==undefined)b.workshop=validateWorkshop(data.workshop);
   else if(data.styleRefs!==undefined)b.styleRefs=data.styleRefs;
   else if(data.threadGoals!==undefined)b.threadGoals=data.threadGoals;
+  else if(data.summaries!==undefined){
+   // Chapter summaries are derived notes: merged per chapter, empty strings remove one.
+   check(data.summaries&&typeof data.summaries==="object"&&!Array.isArray(data.summaries),"章摘要格式不完整");
+   const next={...b.summaries};
+   for(const [k,v] of Object.entries(data.summaries)){
+    check(Object.hasOwn(b.chapters,k)&&typeof v==="string"&&v.length<=1200,"章摘要无效或过长");
+    if(v.trim())next[k]=v.trim();else delete next[k];
+   }
+   b.summaries=next;
+  }
   else throw Error("未提供要保存的内容");
   return reply(await persistBook(env.DB!,owner,b,true));
  }catch(e){return fail(e)}

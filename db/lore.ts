@@ -38,15 +38,38 @@ export function pagesFor(db:D1Database,owner:string,b:Book){
   if(/[\uD800-\uDBFF]/.test(raw.charAt(end-1)))end--;
   chunks.push(db.prepare("INSERT INTO pages(owner,book,part,data) VALUES(?,?,?,?)").bind(owner,b.id,chunks.length,raw.slice(k,end)));k=end
  }
+ // Keep the lightweight reading row in step with every archive write.
+ chunks.push(db.prepare("INSERT INTO reading_state(owner,book,pos,read,marks,updated) VALUES(?,?,?,?,?,?) ON CONFLICT(owner,book) DO UPDATE SET pos=excluded.pos,read=excluded.read,marks=excluded.marks,updated=excluded.updated")
+  .bind(owner,b.id,b.pos,b.read,JSON.stringify(b.marks),Date.now()));
  return chunks
+}
+export type ReadingRow={pos:string,read:number,marks:string};
+/** Apply the separately stored reading position; invalid values are ignored, never trusted. */
+export function overlayReading(b:Book|null,row:ReadingRow|undefined|null){
+ if(!b||!row)return b;
+ if(row.pos===""||b.ids.includes(row.pos))b.pos=row.pos;
+ if(Number.isInteger(row.read)&&row.read>=0)b.read=Math.min(row.read,b.ids.length);
+ try{const marks=JSON.parse(row.marks);if(Array.isArray(marks))b.marks=marks.filter((m:unknown)=>typeof m==="string"&&Object.hasOwn(b.chapters,m))}catch{/* keep archived marks */}
+ return b;
+}
+export const readingQuery=(db:D1Database,owner:string,id:string)=>db.prepare("SELECT pos,read,marks FROM reading_state WHERE owner=? AND book=?").bind(owner,id);
+/** Run reads plus the reading row; tolerate a database where migration 0003 has not been applied yet. */
+export async function withReading(db:D1Database,owner:string,id:string,reads:D1PreparedStatement[]){
+ try{
+  const out=await db.batch([...reads,readingQuery(db,owner,id)]);
+  return {rows:out.slice(0,-1),reading:out[out.length-1].results[0] as ReadingRow|undefined};
+ }catch(e){
+  if(!/no such table: reading_state/.test(String((e as Error)?.message??e)))throw e;
+  return {rows:await db.batch(reads),reading:undefined};
+ }
 }
 export async function getState(db:D1Database,owner:string,id:string){
  check(owner,"未登录");
- const [a,b,h]=await db.batch([
+ const {rows:[a,b,h],reading}=await withReading(db,owner,id,[
  db.prepare("SELECT rev FROM books WHERE owner=? AND id=?").bind(owner,id),
  db.prepare("SELECT data FROM pages WHERE owner=? AND book=? ORDER BY part").bind(owner,id),
- db.prepare("SELECT loreRev,locked,digest FROM lore_heads WHERE owner=? AND book=?").bind(owner,id)]);
- const book:Book|null=b.results.length?JSON.parse((b.results as {data:string}[]).map(r=>r.data).join("")):null;
+  db.prepare("SELECT loreRev,locked,digest FROM lore_heads WHERE owner=? AND book=?").bind(owner,id)]);
+ const book:Book|null=overlayReading(b.results.length?JSON.parse((b.results as {data:string}[]).map(r=>r.data).join("")):null,reading);
  const head=h.results[0] as Head|undefined;
  check((a.results[0] as {rev?:number}|undefined)?.rev===book?.rev && (!head||book?.loreRev===head.loreRev&&book?.locked===!!head.locked),"版本冲突");
  return {book,head}

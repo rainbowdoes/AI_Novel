@@ -8,7 +8,7 @@ import {env} from "cloudflare:workers";
 import {contracts} from "../../lib/lore-contract";
 import {dispatchLore} from "../../db/dispatch";
 import {identity,list,loadBook,save} from "../../db/store";
-import {add,check,parseAnswer} from "../../lib/story";
+import {add,check,readAnswer} from "../../lib/story";
 export const dynamic="force-dynamic";
 const str={type:"string"},int={type:"integer"};
 const tool=(name:string,description:string,properties:object,required:string[],readOnlyHint=true)=>({name,description,inputSchema:{type:"object",properties,required,additionalProperties:false},annotations:{readOnlyHint,destructiveHint:false,openWorldHint:false}});
@@ -18,14 +18,20 @@ const tools=[
  tool("qiye_books","列出当前用户栖页书架中的书名、id、版本与章数。demo 是独立示例。",{},[]),
  tool("qiye_read","按从 1 开始的章号读取一章正文，默认当前章。不得向读者泄露后文。",{id:str,chapter:int},["id"]),
  tool("qiye_brief","执笔前取分层记忆、独立设定、已批沙盘、材料清单与版本。默认主线下一章，可指定章号衔接连续可用的待审前稿（仅临时参考）。partial 时只交付选定节拍，不提交整章。锁定不返回写作材料。chapter=0 仅读设定或 init:preflight。",{id:str,chapter:int,instruction:str},["id"]),
- tool("qiye_draft","仅用于单章，连续主线提交会采用上一章。批量请用 qiye_batch_draft。旧客户端可用 chapter=0、rev=0、trial=false 和 answer 中的 {operation:qiye_init_book,payload} 提交获授权的首次作品档案，绝不创建章节。用户要求写入栖页时，将一章原创稿保存为待采用章或独立试稿。必须先取 brief 并原样使用 rev。chapter 从 1 开始。answer 是含 title、body、notes 的 JSON 字符串，notes 参照 brief。仅沿主线续写才会确认上一待采用章。",{id:str,rev:int,chapter:int,trial:{type:"boolean"},answer:str},["id","rev","chapter","trial","answer"],false)
+ tool("qiye_draft","仅用于单章，连续主线提交会采用上一章。批量请用 qiye_batch_draft。旧客户端可用 chapter=0、rev=0、trial=false 和 answer 中的 {operation:qiye_init_book,payload} 提交获授权的首次作品档案，绝不创建章节。用户要求写入栖页时，将一章原创稿保存为待采用章或独立试稿。必须先取 brief 并原样使用 rev。chapter 从 1 开始。answer 是含 title、body、notes 及可选 summary（200 字内本章摘要，供后续前情提要）的 JSON 字符串，notes 参照 brief；引句会自动校正，无法定位的记忆被剔除并在回执中列出。仅沿主线续写才会确认上一待采用章。",{id:str,rev:int,chapter:int,trial:{type:"boolean"},answer:str},["id","rev","chapter","trial","answer"],false)
 ];
+const versions=["2025-06-18","2025-11-25","2026-07-28"];
 export async function POST(req:Request){
  const m=await req.json() as {id?:number|string,method:string,params?:{name:string,arguments:Record<string,unknown>}};
  const respond=(result:unknown)=>Response.json({jsonrpc:"2.0",id:m.id??null,result});
  const content=(v:unknown,isError=false)=>respond({content:[{type:"text",text:typeof v==="string"?v:JSON.stringify(v)}],isError});
- if(m.method==="server/discover")return respond({supportedVersions:["2026-07-28"],capabilities:{tools:{}}});
- if(m.method==="initialize")return respond({protocolVersion:"2025-06-18",capabilities:{tools:{}},serverInfo:{name:"qiye",version:"5.0"}});
+ if(m.method==="server/discover")return respond({supportedVersions:versions,capabilities:{tools:{}}});
+  if(m.method==="initialize"){
+  // Echo a supported client version so negotiation stays consistent with server/discover.
+  const asked=(m.params as {protocolVersion?:unknown}|undefined)?.protocolVersion;
+  const protocolVersion=typeof asked==="string"&&versions.includes(asked)?asked:versions[versions.length-1];
+  return respond({protocolVersion,capabilities:{tools:{}},serverInfo:{name:"qiye",version:"5.1"}});
+ }
  if(m.method==="tools/list")return respond({tools});
  if(m.method.startsWith("notifications/"))return new Response(null,{status:202});
  if(m.method!=="tools/call")return Response.json({jsonrpc:"2.0",id:m.id??null,error:{code:-32601,message:"Method not found"}});
@@ -46,8 +52,10 @@ export async function POST(req:Request){
   if(name==="qiye_draft"){
    check(a.rev===b.rev&&typeof a.trial==="boolean","请重新获取创作上下文并检查版本");
    check(a.trial||!isPartialPlan(b.workshop,at+1),"请在沙盘完成所有节拍再提交整章");
-   const c=parseAnswer(String(a.answer));add(b,c,at,a.trial);
-   return content({...await save(owner,b),title:c.title,trial:a.trial});
+    const {chapter:{summary,...c},report}=readAnswer(String(a.answer));
+    const newId=add(b,c,at,a.trial);
+    if(summary)b.summaries={...b.summaries,[newId]:summary};
+    return content({...await save(owner,b),title:c.title,trial:a.trial,...(report?{repair:report}:{})});
   }
   return content("未知操作",true);
  }catch(e){return content(e instanceof Error&&/^[\u3400-\u9fff]/.test(e.message)?e.message:"请检查请求格式、书籍版本或条目字段",true)}

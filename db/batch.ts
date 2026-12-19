@@ -3,7 +3,9 @@ import {isPartialPlan} from "../lib/workshop";
 import {pendingThrough,reviewPrefix,splitAudit,type Checks} from "./batch-review";
 import type {DraftReview,PreviousDraft} from "../lib/batch-contract";
 import {check,validate,validateNotes,size,uid,line,stages,type Chapter,type Book} from "../lib/story";
-import {canon,digest,getState,pagesFor} from "./lore";
+import {lintDraft,bannedWords} from "../lib/lint";
+import {workshopChapter} from "../lib/workshop";
+import {canon,digest,getState,pagesFor,readEntries} from "./lore";
 
 const token=z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/);
 const num=z.number().int().min(1).max(1000000),rev=z.number().int().nonnegative().safe();
@@ -14,15 +16,15 @@ const base={id:token,rev,queueRev:rev,requestId:token};
 const optionalRange={from:num.optional(),to:num.optional(),chapterNo:num.optional()};
 const listSchema=z.strictObject({id:token,...optionalRange,status:z.enum(["all","pending","approved","discarded"]).default("pending"),indexOnly:z.boolean().default(false),includePrevious:z.boolean().default(false),limit:z.number().int().min(1).max(20).default(3),offset:rev.default(0)});
 const draftSchema=z.strictObject({...base,chapterNo:num,title:z.string().trim().min(1).max(160),body:z.string().min(1).max(40000),
- notes:z.array(note).max(120),snapshot:object,snapshotQuote:text,
+ notes:z.array(note).max(120),snapshot:object,snapshotQuote:text,summary:z.string().max(1200).optional(),
  audit:z.object({passed:z.boolean(),summary:text,words:num.optional(),bodySha256:z.string().regex(/^[0-9a-f]{64}$/).optional()}).passthrough().refine(o=>JSON.stringify(o).length<=16000)
 });
 const approveSchema=z.strictObject({...base,from:num,to:num});
 const discardSchema=z.strictObject({...base,...optionalRange,all:z.boolean().optional()});
-const submission=draftSchema.pick({chapterNo:true,title:true,body:true,notes:true,snapshot:true,snapshotQuote:true,audit:true}).strip();
+const submission=draftSchema.pick({chapterNo:true,title:true,body:true,notes:true,snapshot:true,snapshotQuote:true,audit:true,summary:true}).strip();
 type Draft=z.infer<typeof submission>;
 type Index={chapterNo:number;revision:number;status:string;title:string;words:number;updated:number;chapterId:string|null;baseId:string;baseNo:number;audit:string};
-type Row=Index & {snapshotQuote:string;body:string;notes:string;snapshot:string;hooks:string};
+type Row=Index & {snapshotQuote:string;body:string;notes:string;snapshot:string;hooks:string;summary?:string};
 const columns="chapterNo,revision,status,title,words,updated,chapterId,baseId,baseNo,audit";
 const readRow=(x:Row)=>({...x,audit:splitAudit(x.audit).audit,snapshot:JSON.parse(x.snapshot),notes:JSON.parse(x.notes),hooks:JSON.parse(x.hooks)});
 type Range={chapterNo?:number;from?:number;to?:number;all?:boolean};
@@ -35,7 +37,7 @@ function bounds(p:Range,discard=false){
  return [lo,hi];
 }
 async function selectArgs(p:Draft){
- const {title,body,notes,snapshot,audit,snapshotQuote}=p;
+ const {title,body,notes,snapshot,audit,snapshotQuote}=p,summary=p.summary?.trim()??"";
  check(!Object.hasOwn(audit,"__qiyeV4"),"请移除审计中的系统保留字段");
  validateNotes({title,body,notes});
  check(body.includes(snapshotQuote),"快照引句不在正文中");
@@ -51,7 +53,8 @@ async function selectArgs(p:Draft){
   check(audit.bodySha256===hex,"审计所据正文已变更，请重新运行审计");
  }
  check(audit.words===undefined||audit.words===words,"审计字数与正文字数不符");
- const data={body,title,notes,snapshot,snapshotQuote,hooks,audit,words};
+ // A recap is optional; older drafts without one keep their original digest.
+ const data={body,title,notes,snapshot,snapshotQuote,hooks,audit,words,...(summary?{summary}:{})};
  return {...data,contentDigest:await digest(data)};
 }
 export async function validateDraft(input:unknown){
@@ -89,7 +92,7 @@ export async function batchList(db:D1Database,owner:string,input:unknown){
  const args=[owner,p.id,lo,hi,...(p.status==="all"?[]:[p.status])];
  const [count,rows]=await db.batch([
   db.prepare("SELECT count(*) n FROM batch_queue"+where).bind(...args),
-  db.prepare("SELECT "+columns+(p.indexOnly?"":",body,notes,hooks,snapshot,snapshotQuote")+" FROM batch_queue"+where+" ORDER BY chapterNo LIMIT ? OFFSET ?").bind(...args,p.limit,p.offset)
+  db.prepare("SELECT "+columns+(p.indexOnly?"":",body,notes,hooks,snapshot,snapshotQuote,summary")+" FROM batch_queue"+where+" ORDER BY chapterNo LIMIT ? OFFSET ?").bind(...args,p.limit,p.offset)
  ]);
  const end=rows.results.reduce<number>((max,raw)=>{const r=raw as Row;return r.status==="pending"?Math.max(max,r.chapterNo):max},0);
  const reviews=end?reviewPrefix(b,await pendingThrough(db,owner,b,end)).reviews:new Map<number,DraftReview>();
@@ -116,10 +119,10 @@ export async function batchList(db:D1Database,owner:string,input:unknown){
 async function promote(b:Book,row:Row){
  check(row.status==="pending"&&row.chapterNo===b.ids.length+1,"只能连续采用下一章");
  check(row.baseNo<=b.ids.length&&(b.ids[row.baseNo-1]??"")===row.baseId,"此稿所据主线已变化，请重新审稿");
- const {chapterNo,title,body,notes,snapshot,snapshotQuote,audit}=readRow(row);
+ const {chapterNo,title,body,notes,snapshot,snapshotQuote,audit}=readRow(row),summary=row.summary||undefined;
  const {checks}=splitAudit(row.audit);
  check(!checks.changedAt,"第 "+chapterNo+" 章所据前文已变化，请先复核并重新提交");
- const data=await validateDraft({chapterNo,title,body,notes,snapshot,snapshotQuote,audit});
+ const data=await validateDraft({chapterNo,title,body,notes,snapshot,snapshotQuote,audit,summary});
  check(!checks.contentDigest||checks.contentDigest===data.contentDigest,"待审稿与提交时的校验记录不一致");
  check(data.audit.passed,"审计未通过，不能转正第"+chapterNo+"章");
  check(canon(data.hooks)===canon(JSON.parse(row.hooks))&&row.words===data.words,"待审稿已损坏");
@@ -127,6 +130,7 @@ async function promote(b:Book,row:Row){
  const ch:Chapter={title,body,notes:[...data.notes,snapshotNote]};
  const id=uid();
  b.chapters[id]=ch;b.ids.push(id);
+ if(data.summary)b.summaries={...b.summaries,[id]:data.summary};
  return id;
 }
 
@@ -173,14 +177,20 @@ export async function batchWrite(db:D1Database,owner:string,operation:string,inp
   check(!prefix.invalid,"请先修正第 "+prefix.invalid+" 章的伏笔");
   const errors=prefix.track(n,data.hooks);
   check(!errors.length,"第 "+n+" 章"+errors[0]);
+  // Deterministic checks: the submitter's self-assessment is not the only gate.
+  const earlier=await db.prepare("SELECT body FROM batch_queue WHERE owner=? AND book=? AND status='pending' AND chapterNo<? AND chapterNo>=? ORDER BY chapterNo").bind(owner,id,n,n-3).all<{body:string}>();
+  const official=b.ids.slice(-3).map(k=>b.chapters[k].body);
+  const constraints=b.loreRev?(await readEntries(db,owner,id,"canon")).filter(x=>x.kind==="创作约束").flatMap(x=>Object.values(x.fields)):[];
+  const lint=lintDraft({body:data.body,length:b.length,previous:[...official,...earlier.results.map(r=>r.body)].slice(-3),
+    banned:bannedWords(workshopChapter(b.workshop,n)?.limits??"",b.rules,...constraints)});
   const baseNo=b.ids.length,baseId=b.ids.at(-1)??"";
   const previous=old&&old.status!=="approved"?readRow(old):undefined;
   const checks:Checks=previous?splitAudit(old!.audit).checks:{};
   const same=old?.status==="pending"&&old.baseNo===baseNo&&old.baseId===baseId&&
-    !checks.changedAt&&checks.contentDigest===data.contentDigest;
+    !checks.changedAt&&checks.contentDigest===data.contentDigest&&canon(checks.lint??[])===canon(lint.blocking);
   if(same)delta=0;
   const revision=(old?.revision??0)+delta;
-  const meta:Checks={checked:true,contentDigest:data.contentDigest,previous:checks.previous};
+  const meta:Checks={checked:true,contentDigest:data.contentDigest,previous:checks.previous,lint:lint.blocking,warn:lint.warnings};
   if(!same&&previous){
    const {chapterNo,revision,title,body,notes,snapshot,snapshotQuote,audit,words,updated}=previous;
    if(body!==data.body||title!==data.title||canon(notes)!==canon(data.notes)||canon(snapshot)!==canon(data.snapshot)||snapshotQuote!==data.snapshotQuote){
@@ -194,19 +204,20 @@ export async function batchWrite(db:D1Database,owner:string,operation:string,inp
    if(old?.status==="pending"&&storyContent(previous)!==storyContent(data))
     commands.push(invalidateLater(db,owner,id,n));
   }
-  if(!same)commands.push(db.prepare(`INSERT INTO batch_queue(owner,book,chapterNo,status,revision,baseNo,baseId,title,body,notes,snapshot,snapshotQuote,hooks,audit,words,updated)
-    VALUES(?,?,?,'pending',?,?,?,?,?,?,?,?,?,?,?,?)
+  if(!same)commands.push(db.prepare(`INSERT INTO batch_queue(owner,book,chapterNo,status,revision,baseNo,baseId,title,body,notes,snapshot,snapshotQuote,hooks,audit,words,updated,summary)
+    VALUES(?,?,?,'pending',?,?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT(owner,book,chapterNo) DO UPDATE SET status='pending',revision=excluded.revision,
     baseNo=excluded.baseNo,baseId=excluded.baseId,title=excluded.title,body=excluded.body,notes=excluded.notes,
     snapshot=excluded.snapshot,snapshotQuote=excluded.snapshotQuote,hooks=excluded.hooks,
-    audit=excluded.audit,words=excluded.words,updated=excluded.updated,chapterId=NULL`)
+    audit=excluded.audit,words=excluded.words,updated=excluded.updated,chapterId=NULL,summary=excluded.summary`)
     .bind(owner,id,n,revision,baseNo,baseId,data.title,data.body,JSON.stringify(data.notes),JSON.stringify(data.snapshot),
-      data.snapshotQuote,JSON.stringify(data.hooks),JSON.stringify({...data.audit,__qiyeV4:meta}),data.words,now));
+      data.snapshotQuote,JSON.stringify(data.hooks),JSON.stringify({...data.audit,__qiyeV4:meta}),data.words,now,data.summary??""));
   const issues:string[]=[];
   if(prefix.failed)issues.push("请先处理第 "+prefix.failed+" 章的审查问题。");
   if(!data.audit.passed)issues.push("提交者自评未通过，请修订后重新提交。");
+  issues.push(...lint.blocking.map(x=>"程序检查："+x));
   result={status:"pending",chapterNo:n,revision,words:data.words,unchanged:!!same,
-   review:{status:issues.length?"blocked":"ready",issues,checked:true}};
+   review:{status:issues.length?"blocked":"ready",issues,checked:true,warnings:lint.warnings}};
  }else if(operation==="qiye_batch_discard"){
   const [lo,hi]=bounds(p,true);
   const rows=await db.prepare("SELECT chapterNo FROM batch_queue WHERE owner=? AND book=? AND status='pending' AND chapterNo BETWEEN ? AND ? ORDER BY chapterNo").bind(owner,id,lo,hi).all<{chapterNo:number}>();

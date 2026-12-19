@@ -26,7 +26,8 @@ export const batchQueue=sqliteTable("batch_queue",{
  status:text().notNull(),revision:integer().notNull(),baseNo:integer().notNull(),baseId:text().notNull(),
  title:text().notNull(),body:text().notNull(),notes:text().notNull(),snapshot:text().notNull(),
  snapshotQuote:text().notNull(),hooks:text().notNull(),audit:text().notNull(),
- words:integer().notNull(),updated:integer().notNull(),chapterId:text()
+ words:integer().notNull(),updated:integer().notNull(),chapterId:text(),
+ summary:text().notNull().default("")
 },t=>[primaryKey({columns:[t.owner,t.book,t.chapterNo]})]);
 export const batchHeads=sqliteTable("batch_heads",{
  owner:text().notNull(),book:text().notNull(),queueRev:integer().notNull()
@@ -34,3 +35,10 @@ export const batchHeads=sqliteTable("batch_heads",{
 export const batchOps=sqliteTable("batch_ops",{
  owner:text().notNull(),book:text().notNull(),requestId:text().notNull(),fingerprint:text().notNull(),receipt:text().notNull()
 },t=>[primaryKey({columns:[t.owner,t.book,t.requestId]})]);
+
+// Reading position and bookmarks change on every page turn. They live beside
+// the book so turning a page never rewrites the whole archive or bumps rev.
+export const readingState=sqliteTable("reading_state",{
+ owner:text().notNull(),book:text().notNull(),pos:text().notNull(),read:integer().notNull(),
+ marks:text().notNull(),updated:integer().notNull()
+},t=>[primaryKey({columns:[t.owner,t.book]})]);

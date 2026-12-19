@@ -20,7 +20,7 @@ export async function persistBook(db:D1Database,owner:string,b:Book,directorOnly
    check(!last.size,"保存工作区不能移除其他章节的规划");
   }
   // Only director annotations can change under a writing lock.
-  const rest=({workshop,styleRefs,threadGoals,...other}:Book)=>other;
+const rest=({workshop,styleRefs,threadGoals,summaries,...other}:Book)=>other;
   check(canon(rest(prev))===canon(rest(b)),"保存创作工作区不能修改正文和档案");
  }else{
   guardSave(prev,b);

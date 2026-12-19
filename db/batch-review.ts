@@ -3,19 +3,21 @@ import type {DraftReview} from "../lib/batch-contract";
 
 // A checked item passed the mechanical checks at submission. This does not make
 // the submitter's interpretation of an excerpt a verified fact.
-export type Checks={checked?:boolean;changedAt?:number;previous?:number;contentDigest?:string};
+export type Checks={checked?:boolean;changedAt?:number;previous?:number;contentDigest?:string;lint?:string[];warn?:string[]};
 export function splitAudit(raw:string){
  const {__qiyeV4,...audit}=JSON.parse(raw);
  return {audit,checks:(__qiyeV4??{}) as Checks};
 }
-type Pending={chapterNo:number;hooks:string;passed:number;changedAt:number|null;checked:number|null};
+type Pending={chapterNo:number;hooks:string;passed:number;changedAt:number|null;checked:number|null;lint?:string|null;warn?:string|null};
 export async function pendingThrough(db:D1Database,owner:string,b:Book,through:number){
  const result=await db.prepare(`SELECT chapterNo,hooks,json_extract(audit,'$.passed') AS passed,
-  json_extract(audit,'$.__qiyeV4.changedAt') AS changedAt,json_extract(audit,'$.__qiyeV4.checked') AS checked
+  json_extract(audit,'$.__qiyeV4.changedAt') AS changedAt,json_extract(audit,'$.__qiyeV4.checked') AS checked,
+  json_extract(audit,'$.__qiyeV4.lint') AS lint,json_extract(audit,'$.__qiyeV4.warn') AS warn
   FROM batch_queue WHERE owner=? AND book=? AND status='pending' AND chapterNo>? AND chapterNo<=? ORDER BY chapterNo`)
   .bind(owner,b.id,b.ids.length,through).all<Pending>();
  return result.results;
 }
+const list=(raw:unknown):string[]=>{try{const v=typeof raw==="string"?JSON.parse(raw):raw;return Array.isArray(v)?v.filter(x=>typeof x==="string"):[]}catch{return []}};
 export function reviewPrefix(b:Book,pending:Pending[]){
  const reviews=new Map<number,DraftReview>();
  const seen=new Map<string,{chapter:number;stage:string}>();
@@ -45,12 +47,14 @@ export function reviewPrefix(b:Book,pending:Pending[]){
    stale||=n;
   }
   if(!row.passed){issues.push("提交者自评未通过，请修订后重新提交。");failed||=n}
+  const lint=list(row.lint),warnings=list(row.warn);
+  if(lint.length){issues.push(...lint.map(x=>"程序检查："+x));failed||=n}
   if(!missing){
    const errs=track(n,JSON.parse(row.hooks));
    if(errs.length){issues.push(...errs);invalid||=n}
   }
   reviews.set(n,{status:row.changedAt?"stale":issues.length?"blocked":"ready",
-    checked:!!row.checked,issues,...(row.changedAt?{changedAt:row.changedAt}:{})});
+    checked:!!row.checked,issues,...(warnings.length?{warnings}:{}),...(row.changedAt?{changedAt:row.changedAt}:{})});
   next=n+1;
  }
  return {reviews,track,missing,stale,invalid,failed,next};

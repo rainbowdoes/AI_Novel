@@ -22,16 +22,18 @@ const bookShape=z.strictObject({
  trials:z.array(z.object({...line,name:string,base:z.array(string),start:version})),archives:z.array(z.object(line)),
  orders:z.array(z.object({note:string,anchor:string,scope:string})),marks:z.array(string),extra:z.array(note),
  done:z.boolean(),styleRefs:z.array(string).max(100).optional(),workshop:z.unknown().optional(),
- threadGoals:z.array(z.strictObject({origin:string,key:string,from:positive,to:positive,priority:z.boolean()})).optional()
+threadGoals:z.array(z.strictObject({origin:string,key:string,from:positive,to:positive,priority:z.boolean()})).optional(),
+ summaries:z.record(z.string().max(1200)).optional()
 });
 const material={
  chapterNo:positive,revision:positive,title:string,body:string,notes:z.array(z.unknown()),snapshot:z.record(z.unknown()),
- snapshotQuote:string,audit:z.record(z.unknown()),words:positive,updated:version
+snapshotQuote:string,audit:z.record(z.unknown()),words:positive,updated:version,summary:z.string().max(1200).optional()
 };
 const historyShape=z.strictObject(material);
 const rowShape=z.strictObject({...material,status:z.enum(["pending","approved","discarded"]),baseNo:version,
  baseId:string,chapterId:string.nullable()});
-const internalShape=z.strictObject({checked:z.boolean().optional(),changedAt:positive.optional(),previous:positive.optional(),contentDigest:string.optional()});
+const internalShape=z.strictObject({checked:z.boolean().optional(),changedAt:positive.optional(),previous:positive.optional(),contentDigest:string.optional(),
+ lint:z.array(string).optional(),warn:z.array(string).optional()});
 const common={book:bookShape,entries:z.array(loreEntrySchema)};
 const archiveShape=z.discriminatedUnion("format",[
  z.strictObject({format:z.literal("qiye-full/2"),...common,queueRev:version,queue:z.array(rowShape),history:z.array(historyShape)}),
@@ -41,7 +43,7 @@ const archiveShape=z.discriminatedUnion("format",[
 type EntryRow=Omit<Lore,"aliases"|"fields">&{aliases:string;fields:string};
 type Row=z.infer<typeof rowShape>;
 type QueueRow=Omit<Row,"notes"|"snapshot"|"audit">&{notes:string;snapshot:string;audit:string};
-const decode=(r:QueueRow)=>({...r,notes:JSON.parse(r.notes),snapshot:JSON.parse(r.snapshot),audit:JSON.parse(r.audit)});
+const decode=({summary,...r}:QueueRow)=>({...r,...(summary?{summary}:{}),notes:JSON.parse(r.notes),snapshot:JSON.parse(r.snapshot),audit:JSON.parse(r.audit)});
 const historyKey=(r:{chapterNo:number;revision:number})=>"history:"+r.chapterNo+":"+r.revision;
 
 export async function exportArchive(db:D1Database,owner:string,input:unknown){
@@ -55,7 +57,7 @@ export async function exportArchive(db:D1Database,owner:string,input:unknown){
  const [head,lore,queue,history]=await db.batch([
   db.prepare("SELECT b.rev,coalesce(h.queueRev,0) AS queueRev FROM books b LEFT JOIN batch_heads h ON b.owner=h.owner AND b.id=h.book WHERE b.owner=? AND b.id=?").bind(owner,q.id),
   db.prepare("SELECT key,scope,kind,name,aliases,fields FROM lore_entries WHERE owner=? AND book=? ORDER BY key").bind(owner,q.id),
-  db.prepare("SELECT chapterNo,revision,status,title,body,words,notes,snapshot,snapshotQuote,audit,updated,baseNo,baseId,chapterId FROM batch_queue WHERE owner=? AND book=? ORDER BY chapterNo").bind(owner,q.id),
+  db.prepare("SELECT chapterNo,revision,status,title,body,words,notes,snapshot,snapshotQuote,audit,updated,baseNo,baseId,chapterId,summary FROM batch_queue WHERE owner=? AND book=? ORDER BY chapterNo").bind(owner,q.id),
   db.prepare("SELECT receipt FROM batch_ops WHERE owner=? AND book=? AND requestId LIKE 'history:%' ORDER BY requestId").bind(owner,q.id)
  ]);
  const h=head.results[0] as {rev:number;queueRev:number}|undefined;
@@ -92,7 +94,8 @@ export async function restoreArchive(db:D1Database,owner:string,input:unknown){
   b.loreRev=1;b.locked=true; // Unlocking is per copy and requires fresh authorization.
  }
  validate(b);validateGoals(b);
- if(b.styleRefs)check(b.styleRefs.every(ref=>Object.hasOwn(b.chapters,ref)),"认可样文缺少对应章节");
+if(b.styleRefs)check(b.styleRefs.every(ref=>Object.hasOwn(b.chapters,ref)),"认可样文缺少对应章节");
+ if(b.summaries)check(Object.keys(b.summaries).every(ref=>Object.hasOwn(b.chapters,ref)),"章节摘要缺少对应章节");
  const {queue,queueRev,history}=data.format==="qiye-full/2"?data:{queue:[],queueRev:0,history:[]};
  const now=Date.now();
  // Inserts only, all in one transaction. The source book and its receipts are never touched.
@@ -136,9 +139,9 @@ export async function restoreArchive(db:D1Database,owner:string,input:unknown){
   check(verified.words===r.words,"稿件字数不符");
   if(internal.contentDigest)check(internal.contentDigest===verified.contentDigest,"稿件的审稿依据已变化");
   const restoredAudit={...audit,__qiyeV4:{...internal,contentDigest:verified.contentDigest}};
-  commands.push(db.prepare(`INSERT INTO batch_queue(owner,book,chapterNo,status,revision,baseNo,baseId,title,body,notes,snapshot,snapshotQuote,hooks,audit,words,updated,chapterId)
-   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(owner,b.id,r.chapterNo,r.status,r.revision,r.baseNo,r.baseId,r.title,r.body,
-    JSON.stringify(r.notes),JSON.stringify(r.snapshot),r.snapshotQuote,JSON.stringify(verified.hooks),JSON.stringify(restoredAudit),r.words,r.updated,r.chapterId));
+  commands.push(db.prepare(`INSERT INTO batch_queue(owner,book,chapterNo,status,revision,baseNo,baseId,title,body,notes,snapshot,snapshotQuote,hooks,audit,words,updated,chapterId,summary)
+   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(owner,b.id,r.chapterNo,r.status,r.revision,r.baseNo,r.baseId,r.title,r.body,
+    JSON.stringify(r.notes),JSON.stringify(r.snapshot),r.snapshotQuote,JSON.stringify(verified.hooks),JSON.stringify(restoredAudit),r.words,r.updated,r.chapterId,r.summary??""));
  }
  await db.batch(commands);
  return {id:b.id,rev:b.rev,locked:!!b.locked,queueRev};
