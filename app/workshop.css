@@ -1,0 +1,56 @@
+.workshop{font-size:14px;line-height:1.7;color:var(--fg);container-type:inline-size}
+.wsNav{margin:18px 0 0;color:var(--sub)}
+.wsNav form{gap:7px;white-space:nowrap}
+.wsNav input:not([type=range]){width:70px;padding:6px 7px;text-align:center}
+.wsNav select,.wsSelect select{padding:6px 10px}
+.workshop .wsCard{min-inline-size:0;width:100%;margin:15px 0 0}
+.workshop .wsCard>.row h3{font-size:18px;letter-spacing:.02em;overflow-wrap:anywhere}
+.wsStatus{font-size:13px;color:var(--sub)}
+.wsSteps{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-bottom:1px solid var(--edge);margin:17px 0}
+.wsSteps button{padding:9px 2px 12px;color:var(--sub);border-bottom:2px solid transparent}
+.wsSteps button[aria-current=step]{color:var(--accent);font-weight:600;border-bottom-color:currentColor}
+.wsSteps span{display:grid;place-items:center;border-radius:50%;width:23px;height:23px;font-size:13px;line-height:1;background:var(--soft)}
+.wsSteps button[aria-current=step] span,.wsSteps .wsDone{background:var(--tint);color:var(--accent)}
+.wsSteps svg{width:14px;height:14px;stroke-width:2.2}
+.wsSub{margin:14px 0 18px;color:var(--sub);font-size:14px}
+.wsCard .field{font-size:14px;font-weight:500}
+.wsCard textarea{font:400 15px/1.8 var(--sans)}
+.wsSandbox{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:15px}
+.wsSandbox label:first-child{grid-column:1/-1}
+.wsBeats{margin-bottom:12px}
+.wsBeat{display:grid;grid-template-columns:25px minmax(0,1fr) auto;align-items:start;gap:8px;margin-bottom:10px}
+.wsBeat>span{padding-top:9px;color:var(--accent);font-variant-numeric:tabular-nums}
+.wsBeatActions{display:flex;flex-direction:column;color:var(--sub)}
+.wsBeatActions .icon{height:27px;width:27px}
+.wsBeatActions svg{width:16px;height:16px}
+.wsCard pre{background:var(--nav);font:14px/1.8 var(--sans);white-space:pre-wrap;overflow-wrap:anywhere;padding:14px;border-radius:9px;max-height:23em;overflow:auto}
+.wsAlert,.wsLock{padding:11px 14px;margin:14px 0;background:var(--nav);border-left:3px solid var(--accent);border-radius:0 8px 8px 0;color:var(--sub)}
+.wsAlert{border-left-color:#c7883b}
+.wsImport .link{margin-top:8px}
+.wsImport .wsSub{margin:8px 0}
+.wsRanges{display:flex;gap:7px;flex-wrap:wrap}
+.wsRanges button{padding:6px 12px;background:var(--soft);border-radius:8px;color:var(--sub)}
+.wsRanges [aria-pressed=true]{color:var(--accent);background:var(--tint);font-weight:600;box-shadow:inset 0 0 0 1px currentColor}
+.wsSelect{margin:16px 0;color:var(--sub)}
+.wsPreview{margin:0;padding:14px 20px 14px 42px;background:var(--nav);border-radius:10px}
+.wsPreview li{padding-left:5px;white-space:pre-wrap}
+.wsPreview li+li{margin-top:9px}
+.wsPreview li::marker{color:var(--accent);font-variant-numeric:tabular-nums}
+.wsActions{border-top:1px solid var(--edge);margin-top:20px;padding-top:18px}
+@container (max-width:520px){
+  .wsSandbox{grid-template-columns:1fr}
+  .wsSteps button{gap:4px;font-size:14px}
+  .wsSteps span{width:19px;height:19px;font-size:12px}
+  .wsNav select{max-width:100%}
+  .wsCard .wsActions>.primary{flex:1}
+  .wsCard textarea{font-size:16px;padding:8px}
+  .wsBeat{grid-template-columns:19px minmax(0,1fr) 26px;gap:6px}
+}
+@container (max-width:340px){
+  .wsSteps span{display:none}
+  .wsSteps .wsDone{display:grid}
+  .wsNav form{gap:4px}
+}
+.wsEarlier{border:0;margin:0 0 16px;padding:0}
+.wsEarlier summary{color:var(--accent)}
+.wsSteps{scroll-margin-top:18px}

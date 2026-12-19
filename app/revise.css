@@ -1,0 +1,27 @@
+.rv .rv-tools{display:grid;gap:13px;grid-template-columns:minmax(0,1fr);color:var(--sub);font-size:14px;overflow-wrap:anywhere}
+.rv .rv-picker select{flex:1 1 122px;width:0;min-width:120px;max-width:100%;text-overflow:ellipsis}
+.rv .rv-tools textarea{min-height:60px;margin-top:5px;color:var(--fg)}
+.rv .rv-tools .plain,.rv .rv-tools .primary{font-size:14px;min-height:37px;padding:7px 12px}
+.rv .rv-tools .link{font-size:14px}
+.rv .rv-tools .rv-chips{margin-top:-5px;gap:6px}
+.rv .rv-chips button{font-size:14px;border-radius:7px;padding:5px 9px;background:var(--soft)}
+.rv .rv-chips button:hover{background:var(--tint)}
+.rv .rv-quote,.rv .rv-stats{background:var(--nav);border-radius:10px;padding:12px 14px}
+.rv .rv-quote{border-left:3px solid var(--accent)}
+.rv .rv-quote>div{margin-top:4px;max-height:9.5em;overflow:auto;white-space:pre-wrap;font:16px/1.7 var(--serif);color:var(--ink)}
+.rv .rv-info,.rv .rv-warn{margin:0;line-height:1.7}
+.rv .rv-warn,.rv .rv-repair{border:1px solid color-mix(in srgb,#b9792f 46%,var(--border));background:color-mix(in srgb,#df9944 9%,var(--paper));border-radius:10px;padding:11px 13px;color:var(--fg)}
+.rv .rv-repair{display:grid;gap:6px;grid-template-columns:minmax(0,1fr)}
+.rv .rv-repair input:not([type=range]){flex:1 1 188px}
+.rv .rv-diffs{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;max-height:65dvh;overflow:auto}
+.rv .rv-diff{padding:12px 14px;border-radius:10px;border:1px solid var(--border)}
+.rv .rv-diff.accepted{border-color:var(--accent)}
+.rv .rv-pair{display:grid;gap:12px;grid-template-columns:repeat(2,minmax(0,1fr));margin-top:10px}
+.rv .rv-pair>div{padding:10px 12px;background:var(--nav);border-radius:8px}
+.rv .rv-pair>div+div{background:var(--tint);color:var(--accent)}
+.rv .rv-pair p,.rv .rv-stats p{font:16px/1.8 var(--serif);color:var(--ink);margin:4px 0 0;white-space:pre-wrap}
+.rv .rv-tools details{margin:0}
+.rv .rv-stats .row{margin-bottom:7px}
+@media(max-width:640px){.rv .rv-pair{grid-template-columns:minmax(0,1fr)}.rv .rv-tools .plain,.rv .rv-tools .primary{padding:7px 9px}.rv .rv-picker select{padding:7px 6px}}
+.rv .rv-pair mark{background:color-mix(in srgb,#c88448 23%,transparent);color:inherit;border-radius:3px}
+.rv .rv-pair>div+div mark{background:color-mix(in srgb,var(--accent) 19%,transparent)}
