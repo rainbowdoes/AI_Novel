@@ -1,0 +1,19 @@
+{
+  "mcpServers": {
+    "studio": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/server/index.mjs"],
+      "env": {
+        "QIYE_URL": "${QIYE_URL}"
+      },
+      "variables": [
+        {
+          "name": "QIYE_URL",
+          "title": "栖页书房地址",
+          "description": "书房服务器地址。本地开发填 http://127.0.0.1:3000（先在仓库运行 npm run dev）；也可以填已部署的 HTTPS Worker 地址。密码、AI 接口等可选项在面板里输入，或写入插件数据目录的 settings.json。",
+          "link": "https://github.com/rainbowdoes/AI_Novel/tree/main/antigravity-plugin#配置"
+        }
+      ]
+    }
+  }
+}

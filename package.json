@@ -12,7 +12,9 @@
     "dev": "vinext dev --hostname 127.0.0.1 --port 3000",
     "build": "vinext build",
     "typecheck": "tsc --noEmit --incremental false",
-    "test": "node --import tsx --test \"db/*.test.mjs\" \"lib/*.test.ts\" \"scripts/*.test.mjs\""
+    "test": "node --import tsx --test \"db/*.test.mjs\" \"lib/*.test.ts\" \"scripts/*.test.mjs\"",
+    "plugin:build": "vite build --config antigravity-plugin/vite.config.ts && node antigravity-plugin/check.mjs",
+    "plugin:test": "node --test antigravity-plugin/server.test.mjs"
   },
   "dependencies": {
     "drizzle-orm": "0.45.2",
@@ -25,6 +27,8 @@
   "devDependencies": {
     "@cloudflare/vite-plugin": "1.37.1",
     "@cloudflare/workers-types": "4.20260515.1",
+    "@modelcontextprotocol/ext-apps": "1.7.5",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "@types/node": "22.19.19",
     "@types/react": "19.2.14",
     "@types/react-dom": "19.2.3",
@@ -36,6 +40,7 @@
     "typescript": "5.9.3",
     "vinext": "1.0.0-beta.5",
     "vite": "8.0.13",
+    "vite-plugin-singlefile": "2.3.4",
     "wrangler": "4.92.0"
   },
   "overrides": {

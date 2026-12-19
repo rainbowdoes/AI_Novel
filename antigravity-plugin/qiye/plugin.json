@@ -1,0 +1,21 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "qiye",
+  "displayName": "栖页",
+  "version": "1.0.0",
+  "description": "在 Antigravity 侧边栏和全屏插件页中打开栖页书房：阅读、导演续写、记忆库与待审稿，AI 请求由本地插件服务转发。",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "打开栖页书房",
+    "打开栖页，继续写我最近的那本书",
+    "栖页插件怎么连接到我部署的书房？"
+  ],
+  "author": {
+    "name": "rainbowdoes",
+    "url": "https://github.com/rainbowdoes"
+  },
+  "homepage": "https://github.com/rainbowdoes/AI_Novel/tree/main/antigravity-plugin",
+  "repository": "https://github.com/rainbowdoes/AI_Novel",
+  "license": "MIT",
+  "keywords": ["novel", "writing", "fiction", "chinese", "qiye", "mcp-app"]
+}
